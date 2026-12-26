@@ -38,8 +38,27 @@ returns table(title text, page integer, category text, content text, rank real)
 language sql stable security definer
 set search_path = public, extensions
 as $$
-  with q as (
-    select websearch_to_tsquery('simple', coalesce(query_text, '')) as tsq
+  with raw_terms as (
+    select regexp_replace(raw.token, '[^[:alnum:]א-ת]', '', 'g') as word
+    from regexp_split_to_table(lower(coalesce(query_text, '')), E'\\s+') as raw(token)
+  ), terms as (
+    select word as term from raw_terms
+    where length(word) > 1
+      and word not in ('האם', 'יש', 'מה', 'איך', 'אפשר', 'של', 'עם', 'את', 'זה', 'זאת', 'גם', 'אני', 'אנחנו', 'הוא', 'היא', 'הם', 'הן', 'למה', 'כמה', 'איפה', 'מתי', 'בבקשה', 'רוצה', 'רוצים', 'מחפש', 'מחפשת', 'תן', 'תני')
+    union
+    -- Hebrew prepositions are attached to the following word. Keep the original
+    -- token above and add a bare form for common "ל..." queries such as "לחלה".
+    select substring(word from 2) as term from raw_terms
+    where word ~ '^ל.+' and length(word) > 3
+      and substring(word from 2) not in ('האם', 'יש', 'מה', 'איך', 'אפשר', 'של', 'עם', 'את', 'זה', 'זאת', 'גם', 'אני', 'אנחנו', 'הוא', 'היא', 'הם', 'הן', 'למה', 'כמה', 'איפה', 'מתי', 'בבקשה', 'רוצה', 'רוצים', 'מחפש', 'מחפשת', 'תן', 'תני')
+  ), expanded_terms as (
+    select term from terms
+    union
+    select regexp_replace(term, 'ה$', 'ות') as term from terms
+    where term ~ 'ה$' and length(term) > 3
+  ), q as (
+    select to_tsquery('simple', string_agg(quote_literal(term) || ':*', ' | ')) as tsq
+    from expanded_terms
   )
   select d.title, c.page, d.category, c.content,
          ts_rank_cd(c.search_vector, q.tsq) as rank
@@ -51,33 +70,98 @@ as $$
   limit greatest(1, least(coalesce(result_limit, 6), 8));
 $$;
 
--- A single atomic global daily budget protects the free Groq quota.
+-- Count only Groq calls that returned an HTTP response. Reservations are kept
+-- in a separate table so a no-source query never changes chat_daily_usage.
 create table if not exists public.chat_daily_usage (
   usage_day date primary key default (now() at time zone 'utc')::date,
   request_count integer not null default 0 check (request_count >= 0)
 );
 alter table public.chat_daily_usage enable row level security;
 
-create or replace function public.consume_chat_quota(p_daily_limit integer default 80)
+create table if not exists public.chat_quota_reservations (
+  id uuid primary key default gen_random_uuid(),
+  usage_day date not null,
+  created_at timestamptz not null default now()
+);
+create index if not exists chat_quota_reservations_day_idx on public.chat_quota_reservations(usage_day);
+alter table public.chat_quota_reservations enable row level security;
+
+create or replace function public.reserve_chat_quota(p_daily_limit integer default 80)
+returns uuid
+language plpgsql security definer
+set search_path = public
+as $$
+declare
+  quota_day date := (now() at time zone 'utc')::date;
+  used_count integer;
+  pending_count integer;
+  reservation_id uuid;
+begin
+  perform pg_advisory_xact_lock(hashtext('chat_daily_quota'), quota_day - date '2000-01-01');
+  delete from public.chat_quota_reservations
+    where usage_day = quota_day and created_at < now() - interval '10 minutes';
+  select coalesce((select u.request_count from public.chat_daily_usage u where u.usage_day = quota_day), 0)
+    into used_count;
+  select count(*)::integer into pending_count
+    from public.chat_quota_reservations r where r.usage_day = quota_day;
+  if used_count + pending_count >= greatest(1, least(coalesce(p_daily_limit, 80), 90)) then
+    return null;
+  end if;
+  insert into public.chat_quota_reservations(usage_day) values (quota_day) returning id into reservation_id;
+  return reservation_id;
+end;
+$$;
+
+create or replace function public.record_chat_usage(p_reservation_id uuid)
 returns boolean
 language plpgsql security definer
 set search_path = public
 as $$
-declare updated_count integer;
+declare quota_day date;
 begin
+  select r.usage_day into quota_day
+    from public.chat_quota_reservations r where r.id = p_reservation_id;
+  if quota_day is null then return false; end if;
+  perform pg_advisory_xact_lock(hashtext('chat_daily_quota'), quota_day - date '2000-01-01');
+  delete from public.chat_quota_reservations where id = p_reservation_id returning usage_day into quota_day;
+  if quota_day is null then return false; end if;
   insert into public.chat_daily_usage as usage (usage_day, request_count)
-  values ((now() at time zone 'utc')::date, 1)
-  on conflict (usage_day) do update
-    set request_count = usage.request_count + 1
-    where usage.request_count < greatest(1, least(coalesce(p_daily_limit, 80), 90))
-  returning request_count into updated_count;
-  return updated_count is not null;
+  values (quota_day, 1)
+  on conflict (usage_day) do update set request_count = usage.request_count + 1;
+  return true;
+end;
+$$;
+
+create or replace function public.release_chat_quota(p_reservation_id uuid)
+returns boolean
+language plpgsql security definer
+set search_path = public
+as $$
+declare quota_day date;
+begin
+  select r.usage_day into quota_day
+    from public.chat_quota_reservations r where r.id = p_reservation_id;
+  if quota_day is null then return false; end if;
+  perform pg_advisory_xact_lock(hashtext('chat_daily_quota'), quota_day - date '2000-01-01');
+  delete from public.chat_quota_reservations where id = p_reservation_id returning usage_day into quota_day;
+  if quota_day is null then return false; end if;
+  return true;
 end;
 $$;
 
 revoke all on function public.search_knowledge(text, integer) from public, anon, authenticated;
-revoke all on function public.consume_chat_quota(integer) from public, anon, authenticated;
+drop function if exists public.consume_chat_quota(integer);
+revoke all on function public.reserve_chat_quota(integer) from public, anon, authenticated;
+revoke all on function public.record_chat_usage(uuid) from public, anon, authenticated;
+revoke all on function public.release_chat_quota(uuid) from public, anon, authenticated;
 grant execute on function public.search_knowledge(text, integer) to service_role;
-grant execute on function public.consume_chat_quota(integer) to service_role;
-revoke all on public.knowledge_documents, public.knowledge_chunks, public.chat_daily_usage from anon, authenticated;
+grant execute on function public.reserve_chat_quota(integer) to service_role;
+grant execute on function public.record_chat_usage(uuid) to service_role;
+grant execute on function public.release_chat_quota(uuid) to service_role;
+revoke all on public.knowledge_documents, public.knowledge_chunks, public.chat_daily_usage, public.chat_quota_reservations from anon, authenticated;
+
+-- The ingestion job and server API use the service_role key. RLS is bypassed,
+-- but PostgreSQL table privileges still need to be granted explicitly.
+grant select, insert, update, delete on public.knowledge_documents, public.knowledge_chunks to service_role;
+grant usage, select on sequence public.knowledge_chunks_id_seq to service_role;
 

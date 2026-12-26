@@ -1,4 +1,4 @@
-import "dotenv/config";
+import dotenv from "dotenv";
 import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
@@ -6,10 +6,15 @@ import pdfParse from "pdf-parse";
 import * as XLSX from "xlsx";
 import { createClient } from "@supabase/supabase-js";
 
+const envPath = path.resolve(process.cwd(), ".env.local");
+dotenv.config({ path: envPath });
+
 const docsDirectory = path.resolve(process.cwd(), "docs");
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-if (!supabaseUrl || !serviceRoleKey) throw new Error("Set NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY before ingesting.");
+if (!supabaseUrl || !serviceRoleKey) {
+  throw new Error(`Missing NEXT_PUBLIC_SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY. Create .env.local next to package.json (${envPath}) and set both values there.`);
+}
 const supabase = createClient(supabaseUrl, serviceRoleKey, { auth: { persistSession: false } });
 const storageBucket = "parent-documents";
 

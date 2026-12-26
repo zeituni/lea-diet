@@ -12,7 +12,7 @@
       "onAutoForward": "openBrowser"
     }
   },
-  "postCreateCommand": "npm install",
+  "postCreateCommand": "sudo chown -R node:node node_modules && npm install",
   "customizations": {
     "vscode": {
       "extensions": [

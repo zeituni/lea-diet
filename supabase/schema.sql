@@ -149,15 +149,30 @@ begin
 end;
 $$;
 
+create or replace function public.get_chat_quota_remaining(p_daily_limit integer default 80)
+returns integer
+language sql stable security definer
+set search_path = public
+as $$
+  select greatest(
+    0,
+    greatest(1, least(coalesce(p_daily_limit, 80), 90))::bigint
+      - coalesce((select u.request_count from public.chat_daily_usage u where u.usage_day = (now() at time zone 'utc')::date), 0)::bigint
+      - (select count(*)::bigint from public.chat_quota_reservations r where r.usage_day = (now() at time zone 'utc')::date)
+  )::integer;
+$$;
+
 revoke all on function public.search_knowledge(text, integer) from public, anon, authenticated;
 drop function if exists public.consume_chat_quota(integer);
 revoke all on function public.reserve_chat_quota(integer) from public, anon, authenticated;
 revoke all on function public.record_chat_usage(uuid) from public, anon, authenticated;
 revoke all on function public.release_chat_quota(uuid) from public, anon, authenticated;
+revoke all on function public.get_chat_quota_remaining(integer) from public, anon, authenticated;
 grant execute on function public.search_knowledge(text, integer) to service_role;
 grant execute on function public.reserve_chat_quota(integer) to service_role;
 grant execute on function public.record_chat_usage(uuid) to service_role;
 grant execute on function public.release_chat_quota(uuid) to service_role;
+grant execute on function public.get_chat_quota_remaining(integer) to service_role;
 revoke all on public.knowledge_documents, public.knowledge_chunks, public.chat_daily_usage, public.chat_quota_reservations from anon, authenticated;
 
 -- The ingestion job and server API use the service_role key. RLS is bypassed,

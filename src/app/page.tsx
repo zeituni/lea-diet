@@ -6,6 +6,13 @@ type Source = { title: string; page: number | null; category: string | null };
 type Message = { role: "user" | "assistant"; content: string; sources?: Source[] };
 type LibraryDocument = { id: string; title: string; category: string; fileType: "pdf" | "xlsx"; url: string };
 
+async function loadQuota() {
+  const response = await fetch("/api/chat/quota", { cache: "no-store" });
+  if (!response.ok) throw new Error("Quota unavailable");
+  const data = await response.json();
+  return Number(data.remaining);
+}
+
 const suggestions = [
   "מה אפשר להביא לקבלת שבת בכיתה?",
   "איזה כיבוד מתאים לילד עם צליאק?",
@@ -18,6 +25,7 @@ export default function Home() {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [quotaReached, setQuotaReached] = useState(false);
+  const [quotaRemaining, setQuotaRemaining] = useState<number | null>(null);
   const [documents, setDocuments] = useState<LibraryDocument[]>([]);
   const [documentsLoading, setDocumentsLoading] = useState(true);
   const [documentsError, setDocumentsError] = useState("");
@@ -25,6 +33,7 @@ export default function Home() {
   const endRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    loadQuota().then(setQuotaRemaining).catch(() => setQuotaRemaining(null));
     fetch("/api/documents")
       .then(async (response) => {
         const data = await response.json();
@@ -59,6 +68,7 @@ export default function Home() {
       setError(caught instanceof Error ? caught.message : "התרחשה שגיאה. נסו שוב.");
     } finally {
       setPending(false);
+      loadQuota().then(setQuotaRemaining).catch(() => setQuotaRemaining(null));
       window.setTimeout(() => endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" }), 20);
     }
   }
@@ -92,6 +102,12 @@ export default function Home() {
           <div className="art-caption">בחירות קטנות,<br />הרגלים טובים <span>♡</span></div>
         </div>
       </section>
+
+      <div className={`quota-strip ${quotaRemaining === 0 ? "quota-empty" : ""}`} aria-live="polite">
+        <span className="quota-symbol" aria-hidden="true">↗</span>
+        <span className="quota-copy"><strong>{quotaRemaining === null ? "בודק/ת את המכסה" : quotaRemaining === 0 ? "המכסה היומית נוצלה" : `${quotaRemaining} שאילתות נותרו היום`}</strong><small>המכסה משותפת לכל האתר ומתאפסת מדי יום</small></span>
+        <span className="quota-number">{quotaRemaining === null ? "—" : quotaRemaining}<small>מתוך 80</small></span>
+      </div>
 
       <section className="chat-card" aria-label="צ׳אט תזונה">
         <div className="chat-heading">

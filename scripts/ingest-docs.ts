@@ -4,6 +4,7 @@ import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import pdfParse from "pdf-parse";
 import * as XLSX from "xlsx";
+import mammoth from "mammoth";
 import { createClient } from "@supabase/supabase-js";
 
 const envPath = path.resolve(process.cwd(), ".env.local");
@@ -19,12 +20,21 @@ const supabase = createClient(supabaseUrl, serviceRoleKey, { auth: { persistSess
 const storageBucket = "parent-documents";
 
 async function ensureStorageBucket() {
+  const allowedMimeTypes = [
+    "application/pdf",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  ];
   const { data, error } = await supabase.storage.getBucket(storageBucket);
-  if (data && !error) return;
+  if (data && !error) {
+    const { error: updateError } = await supabase.storage.updateBucket(storageBucket, { public: false, allowedMimeTypes });
+    if (updateError) throw updateError;
+    return;
+  }
   const { error: createError } = await supabase.storage.createBucket(storageBucket, {
     public: false,
     fileSizeLimit: 50 * 1024 * 1024,
-    allowedMimeTypes: ["application/pdf", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
+    allowedMimeTypes,
   });
   if (createError && !createError.message.toLowerCase().includes("already exists")) throw createError;
 }
@@ -69,6 +79,10 @@ async function extractFile(filePath: string, fileName: string) {
     const pages = parsed.text.split("\f").map((text) => text.trim()).filter(Boolean);
     return pages.length ? pages.map((text, index) => ({ page: index + 1, text })) : [{ page: null, text: parsed.text }];
   }
+  if (ext === ".docx") {
+    const extracted = await mammoth.extractRawText({ buffer });
+    return [{ page: null, text: extracted.value }];
+  }
   const workbook = XLSX.read(buffer, { type: "buffer" });
   return workbook.SheetNames.map((sheetName) => ({
     page: null,
@@ -79,7 +93,7 @@ async function extractFile(filePath: string, fileName: string) {
 async function main() {
   await ensureStorageBucket();
   const files = (await readdir(docsDirectory, { withFileTypes: true }))
-    .filter((entry) => entry.isFile() && /\.pdf$|\.xlsx$/i.test(entry.name))
+    .filter((entry) => entry.isFile() && /\.pdf$|\.xlsx$|\.docx$/i.test(entry.name))
     .map((entry) => entry.name)
     .sort((a, b) => a.localeCompare(b, "he"));
   if (!files.length) throw new Error(`No PDF or XLSX files found in ${docsDirectory}`);
@@ -97,7 +111,11 @@ async function main() {
       .single();
     if (documentError) throw documentError;
     const storagePath = `${document.id}/source.${fileType}`;
-    const contentType = fileType === "pdf" ? "application/pdf" : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+    const contentType = fileType === "pdf"
+      ? "application/pdf"
+      : fileType === "xlsx"
+        ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        : "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
     const { error: uploadError } = await supabase.storage.from(storageBucket).upload(storagePath, buffer, {
       contentType,
       cacheControl: "3600",

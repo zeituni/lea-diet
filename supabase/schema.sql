@@ -6,7 +6,7 @@ create table if not exists public.knowledge_documents (
   source_path text not null unique,
   title text not null,
   category text,
-  file_type text not null check (file_type in ('pdf', 'xlsx')),
+  file_type text not null check (file_type in ('pdf', 'xlsx', 'docx')),
   storage_path text,
   content_hash text not null,
   created_at timestamptz not null default now(),
@@ -14,6 +14,10 @@ create table if not exists public.knowledge_documents (
 );
 
 alter table public.knowledge_documents add column if not exists storage_path text;
+
+-- Keep existing databases in sync with the supported document types.
+alter table public.knowledge_documents drop constraint if exists knowledge_documents_file_type_check;
+alter table public.knowledge_documents add constraint knowledge_documents_file_type_check check (file_type in ('pdf', 'xlsx', 'docx'));
 
 create table if not exists public.knowledge_chunks (
   id bigint generated always as identity primary key,

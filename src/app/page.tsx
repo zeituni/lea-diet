@@ -4,7 +4,7 @@ import { FormEvent, useEffect, useRef, useState } from "react";
 
 type Source = { title: string; page: number | null; category: string | null };
 type Message = { role: "user" | "assistant"; content: string; sources?: Source[] };
-type LibraryDocument = { id: string; title: string; category: string; fileType: "pdf" | "xlsx"; url: string };
+type LibraryDocument = { id: string; title: string; category: string; fileType: "pdf" | "xlsx"; url: string; downloadUrl: string };
 
 async function loadQuota() {
   const response = await fetch("/api/chat/quota", { cache: "no-store" });
@@ -149,11 +149,13 @@ export default function Home() {
         <label className="library-search"><span aria-hidden="true">⌕</span><input aria-label="חיפוש במסמכים" value={documentFilter} onChange={(event) => setDocumentFilter(event.target.value)} placeholder="חיפוש לפי שם או נושא" /></label>
         {documentsLoading ? <div className="library-state">טוען את המסמכים...</div> : documentsError ? <div className="library-state error-text">{documentsError}</div> : (() => {
           const filtered = documents.filter((document) => `${document.title} ${document.category}`.toLocaleLowerCase("he").includes(documentFilter.trim().toLocaleLowerCase("he")));
-          return filtered.length ? <div className="document-grid">{filtered.map((document) => <a className="document-card" href={document.url} target="_blank" rel="noreferrer" key={document.id}>
-            <span className={`file-icon ${document.fileType}`}>{document.fileType === "pdf" ? "PDF" : "XLS"}</span>
-            <span className="document-info"><strong>{document.title}</strong><small>{document.category}</small></span>
-            <span className="download-mark" aria-label="פתיחת מסמך">↗</span>
-          </a>)}</div> : <div className="library-state">לא נמצאו מסמכים שמתאימים לחיפוש.</div>;
+          return filtered.length ? <div className="document-grid">{filtered.map((document) => <div className="document-card" key={document.id}>
+            <a className="document-main-link" href={document.url} target="_blank" rel="noreferrer">
+              <span className={`file-icon ${document.fileType}`}>{document.fileType === "pdf" ? "PDF" : "XLS"}</span>
+              <span className="document-info"><strong>{document.title}</strong><small>{document.category}</small></span>
+            </a>
+            <a className="download-mark" href={document.downloadUrl} download={document.title} aria-label={`הורדת ${document.title}`}>↓</a>
+          </div>)}</div> : <div className="library-state">לא נמצאו מסמכים שמתאימים לחיפוש.</div>;
         })()}
       </section>
       <footer>באהבה ובבריאות <span>♡</span> · בית הספר לאה גולדברג</footer>
